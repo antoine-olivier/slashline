@@ -228,9 +228,9 @@ async function main() {
   console.log("   ML-DSA-44 unpause verified LIVE on-chain tx:", pqUnpauseTx.hash);
 
   console.log("6) Registering 3 BLS12-381 Watchtower AI agents with on-chain PoP (CAP-0059)...");
-  const wt0 = generateBlsWatchtowerKeys(11);
-  const wt1 = generateBlsWatchtowerKeys(22);
-  const wt2 = generateBlsWatchtowerKeys(33);
+  const wt0 = generateBlsWatchtowerKeys();
+  const wt1 = generateBlsWatchtowerKeys();
+  const wt2 = generateBlsWatchtowerKeys();
 
   const hostileResults: Array<{ label: string; rejected: boolean; error: string }> = [];
 

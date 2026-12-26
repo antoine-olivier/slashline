@@ -1,5 +1,6 @@
 import http from "node:http";
 import crypto from "node:crypto";
+import { pathToFileURL } from "node:url";
 import {
   Address,
   Contract,
@@ -34,15 +35,8 @@ export interface X402Challenge {
   path: string;
 }
 
-const pendingChallenges = new Map<string, X402Challenge>();
-const redeemedHashes = new Set<string>();
 const HEX64_RE = /^[0-9a-f]{64}$/i;
-
-function pruneExpiredChallenges(nowSec: number): void {
-  for (const [k, ch] of pendingChallenges.entries()) {
-    if (ch.expiresAt < nowSec) pendingChallenges.delete(k);
-  }
-}
+const MAX_PENDING_CHALLENGES = 1000;
 
 async function verifyReceiptOnChain(
   server: rpc.Server,
@@ -106,116 +100,151 @@ async function verifyReceiptOnChain(
 
 export function createX402Server(cfg: X402ServerConfig): http.Server {
   const sorobanRpc = new rpc.Server(cfg.rpcUrl);
+  const pendingChallenges = new Map<string, X402Challenge>();
+  const redeemedHashes = new Set<string>();
+  const inFlightHashes = new Set<string>();
+
+  const pruneExpiredChallenges = (nowSec: number) => {
+    for (const [k, ch] of pendingChallenges.entries()) {
+      if (ch.expiresAt < nowSec) pendingChallenges.delete(k);
+    }
+  };
 
   return http.createServer(async (req, res) => {
-    const method = req.method ?? "GET";
-    const path = req.url ?? "/";
+    try {
+      const method = req.method ?? "GET";
+      const path = req.url ?? "/";
 
-    if (path === "/health") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify({
-          ok: true,
-          vaultContractId: cfg.vaultContractId,
-          merchantAddress: cfg.merchantAddress,
-          priceStroops: cfg.priceStroops.toString(),
-        }),
-      );
-      return;
-    }
-
-    if (path.startsWith("/api/intel/")) {
-      const nowSec = Math.floor(Date.now() / 1000);
-      pruneExpiredChallenges(nowSec);
-      const requestHashHex = String(req.headers["x-payment-request-hash"] ?? "").trim().toLowerCase();
-
-      if (!requestHashHex) {
-        const nonce = crypto.randomBytes(8).toString("hex");
-        const reqHash = hashRequest(method, path, nonce).toString("hex");
-        const challenge: X402Challenge = {
-          protocol: "stellar-x402-v1",
-          network: cfg.networkPassphrase,
-          vaultContractId: cfg.vaultContractId,
-          recipient: cfg.merchantAddress,
-          amountStroops: cfg.priceStroops.toString(),
-          requestHashHex: reqHash,
-          nonce,
-          expiresAt: nowSec + 300,
-          method,
-          path,
-        };
-        pendingChallenges.set(reqHash, challenge);
-        res.writeHead(402, {
-          "content-type": "application/json",
-          "x-payment-required": JSON.stringify(challenge),
-        });
+      if (path === "/health") {
+        res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
-            error: "Payment Required",
-            challenge,
+            ok: true,
+            vaultContractId: cfg.vaultContractId,
+            merchantAddress: cfg.merchantAddress,
+            priceStroops: cfg.priceStroops.toString(),
           }),
         );
         return;
       }
 
-      if (!HEX64_RE.test(requestHashHex)) {
-        res.writeHead(400, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: "Invalid x-payment-request-hash format (expected 64-char hex)" }));
-        return;
-      }
+      if (path.startsWith("/api/intel/")) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        pruneExpiredChallenges(nowSec);
+        const requestHashHex = String(req.headers["x-payment-request-hash"] ?? "")
+          .trim()
+          .toLowerCase();
 
-      if (redeemedHashes.has(requestHashHex)) {
-        res.writeHead(409, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: "Payment receipt already redeemed (replay blocked)" }));
-        return;
-      }
+        if (!requestHashHex) {
+          if (pendingChallenges.size >= MAX_PENDING_CHALLENGES) {
+            const oldestKey = pendingChallenges.keys().next().value;
+            if (oldestKey) pendingChallenges.delete(oldestKey);
+          }
+          const nonce = crypto.randomBytes(8).toString("hex");
+          const reqHash = hashRequest(method, path, nonce).toString("hex");
+          const challenge: X402Challenge = {
+            protocol: "stellar-x402-v1",
+            network: cfg.networkPassphrase,
+            vaultContractId: cfg.vaultContractId,
+            recipient: cfg.merchantAddress,
+            amountStroops: cfg.priceStroops.toString(),
+            requestHashHex: reqHash,
+            nonce,
+            expiresAt: nowSec + 300,
+            method,
+            path,
+          };
+          pendingChallenges.set(reqHash, challenge);
+          res.writeHead(402, {
+            "content-type": "application/json",
+            "x-payment-required": JSON.stringify(challenge),
+          });
+          res.end(JSON.stringify({ error: "Payment Required", challenge }));
+          return;
+        }
 
-      const issued = pendingChallenges.get(requestHashHex);
-      if (!issued || issued.method !== method || issued.path !== path || issued.expiresAt < nowSec) {
-        res.writeHead(402, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: "Unknown, mismatched, or expired x402 challenge" }));
-        return;
-      }
+        if (!HEX64_RE.test(requestHashHex)) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({ error: "Invalid x-payment-request-hash format (expected 64-char hex)" }),
+          );
+          return;
+        }
 
-      const check = await verifyReceiptOnChain(sorobanRpc, cfg, requestHashHex);
-      if (!check.verified) {
-        res.writeHead(402, { "content-type": "application/json" });
+        if (redeemedHashes.has(requestHashHex) || inFlightHashes.has(requestHashHex)) {
+          res.writeHead(409, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "Payment receipt already redeemed or in-flight" }));
+          return;
+        }
+
+        const issued = pendingChallenges.get(requestHashHex);
+        if (
+          !issued ||
+          issued.method !== method ||
+          issued.path !== path ||
+          issued.expiresAt < nowSec
+        ) {
+          res.writeHead(402, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "Unknown, mismatched, or expired x402 challenge" }));
+          return;
+        }
+
+        // Acquire in-flight lock before async RPC verification to prevent TOCTOU double-redemption.
+        inFlightHashes.add(requestHashHex);
+        let check: Awaited<ReturnType<typeof verifyReceiptOnChain>>;
+        try {
+          check = await verifyReceiptOnChain(sorobanRpc, cfg, requestHashHex);
+        } finally {
+          inFlightHashes.delete(requestHashHex);
+        }
+
+        if (!check.verified) {
+          res.writeHead(402, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              error: "On-chain payment receipt not verified",
+              reason: check.reason,
+            }),
+          );
+          return;
+        }
+
+        pendingChallenges.delete(requestHashHex);
+        redeemedHashes.add(requestHashHex);
+        res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
-            error: "On-chain payment receipt not verified",
-            reason: check.reason,
+            ok: true,
+            resource: path,
+            verifiedOnChain: true,
+            paidAmountStroops: check.amount?.toString(),
+            paidAtLedgerTime: check.paidAt?.toString(),
+            stellarExpertContract: `https://stellar.expert/explorer/testnet/contract/${cfg.vaultContractId}`,
+            payload: {
+              signal: "STELLAR_SOROBAN_X402_VERIFIED",
+              generatedAt: new Date().toISOString(),
+              insight: "Paid resource unlocked via cryptographic Soroban Agent Guard receipt.",
+            },
           }),
         );
         return;
       }
 
-      pendingChallenges.delete(requestHashHex);
-      redeemedHashes.add(requestHashHex);
-      res.writeHead(200, { "content-type": "application/json" });
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Not Found" }));
+    } catch (err) {
+      res.writeHead(500, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
-          ok: true,
-          resource: path,
-          verifiedOnChain: true,
-          paidAmountStroops: check.amount?.toString(),
-          paidAtLedgerTime: check.paidAt?.toString(),
-          stellarExpertContract: `https://stellar.expert/explorer/testnet/contract/${cfg.vaultContractId}`,
-          payload: {
-            signal: "STELLAR_SOROBAN_X402_VERIFIED",
-            generatedAt: new Date().toISOString(),
-            insight: "Paid resource unlocked via cryptographic Soroban Agent Guard receipt.",
-          },
+          error: "Internal Server Error",
+          reason: err instanceof Error ? err.message : String(err),
         }),
       );
-      return;
     }
-
-    res.writeHead(404, { "content-type": "application/json" });
-    res.end(JSON.stringify({ error: "Not Found" }));
   });
 }
 
-if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, "/")}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.X402_PORT ?? 4020);
   const vaultContractId = process.env.VAULT_CONTRACT_ID ?? "";
   const merchantAddress = process.env.MERCHANT_ADDRESS ?? "";

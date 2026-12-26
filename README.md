@@ -27,16 +27,16 @@ Autonomous AI agent commerce over HTTP `402 Payment Required` (x402) has a **two
 
 ## Live Stellar Testnet Verification (Protocol 30)
 
-- **Contract ID:** `CD6J4ASRYK7KE3LEZEBPRLMZ2NULVRGYZCZG3RXXRKJFZI63FCD45SV2`
-- **Explorer:** https://stellar.expert/explorer/testnet/contract/CD6J4ASRYK7KE3LEZEBPRLMZ2NULVRGYZCZG3RXXRKJFZI63FCD45SV2
-- **Wasm SHA-256:** `c6aef57e48277dacc8f25a170f7601da42f58d02606a75288c36e7e3d3d550a0` (31,174 bytes optimized, 0 compiler warnings)
+- **Contract ID:** `CDRMXYD2UXV7VWHSGEDFLO4YCI4BEOOIE3HFSI7NHCWNQIBGQON3UA5A`
+- **Explorer:** https://stellar.expert/explorer/testnet/contract/CDRMXYD2UXV7VWHSGEDFLO4YCI4BEOOIE3HFSI7NHCWNQIBGQON3UA5A
+- **Wasm SHA-256:** `8e8baac34604f1db5ddb9b5b3799297e7a779ed67ba993f87e7def0d24f1048f` (optimized Protocol 30 Wasm, 0 compiler warnings)
 - **Live On-Chain Transactions:**
-  - Stake Merchant 100 XLM SLA Bond: `48c405873c46b578c832c9db0d0fc0e776c1343bcae29243dfc14b9a8e2de34c`
-  - **Post-Quantum ML-DSA-44 Emergency Pause (`CAP-0087`)**: `3b8136d534e53ae6d38b1e93c87fe887750fd29d83cf75f67f48773fdb307e78`
-  - **Post-Quantum ML-DSA-44 Unpause (`CAP-0087`)**: `5af06fc6db446a99ad32fea6b7911ba8714696a46aacad6680bf35f6247d3e45`
-  - **Live x402 Payment (`HTTP 402 -> 200`)**: `5610ee18ddb89f30667d62a82e6b5dc9a7761c799be939c06b9be5183b3a1198`
-  - **BLS12-381 2-of-3 Watchtower Jury Atomic Slash (`CAP-0059`, 1 `pairing_check`)**: `fe86a4f58b3a1e11cf291a2fb8530999389ed9764440caa3f33b84c35c5986ff`
-  - **Post-Quantum ML-DSA-44 Agent Revocation (`CAP-0087`)**: `f7fec3e0cdd7f2863f78d264bf737c226257a59fa2106e8241633206d3d7161d`
+  - Stake Merchant 100 XLM SLA Bond: `9e6b7ccb14cd9176b0c66bc92301f7b50454bec3f8bfa375e3779322b04c899d`
+  - **Post-Quantum ML-DSA-44 Emergency Pause (`CAP-0087`)**: `40f94943ad106d0412639b26a1cc32f57efd64ff40392073afaf96bc1c9d58a1`
+  - **Post-Quantum ML-DSA-44 Unpause (`CAP-0087`)**: `745ba13fe3a04f48299e66e033b37d4afd86a86a65001a74f00266a8dd23e4d9`
+  - **Live x402 Payment (`HTTP 402 -> 200`)**: `c1e58d8a2f510f1a3fe29d5180854a9729cbacd38809694851b9dcefe1254bbf`
+  - **BLS12-381 2-of-3 Watchtower Jury Atomic Slash (`CAP-0059`, 1 `pairing_check`)**: `b4b7cf4da46610a8001fc16f191926b09e7fd37279942e97cd69d3521b6c2e5f`
+  - **Post-Quantum ML-DSA-44 Agent Revocation (`CAP-0087`)**: `d07597e36e0c6daf8d99f83a0f15c43c78b9bb1a44611bc7bcee8ca06f19b7cc`
 - **8/8 Hostile Attacks Rejected On-Chain (via live Testnet RPC `simulateTransaction`):**
   1. ML-DSA-44 PQ nonce replay -> `Error(Contract, #16)`
   2. BLS12-381 rogue-key invalid PoP -> `Error(Contract, #19)`
@@ -50,7 +50,7 @@ Autonomous AI agent commerce over HTTP `402 Payment Required` (x402) has a **two
 ## Quick Start
 
 ```bash
-npm run test:contract   # 7/7 Rust unit tests (including BLS12-381 PoP, quorum, bond segregation & infinity guards)
+npm run test:contract   # 8/8 Rust unit tests (including __check_auth, PQ lock, BLS12-381 PoP, quorum & bond segregation)
 npm run build:contract  # Protocol 30 optimized wasm32v1-none (0 warnings)
 npm install && npm run typecheck
 npm run demo:testnet    # Fresh Testnet deploy + live ML-DSA-44 + BLS12-381 + x402 + 8 hostile tests

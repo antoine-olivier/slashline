@@ -32,6 +32,7 @@ pub enum GuardError {
     InsufficientVaultFunds = 26,
     DuplicateWatchtower = 27,
     PqRootAlreadySet = 28,
+    PqLocked = 29,
 }
 
 #[contracttype]
@@ -115,6 +116,7 @@ pub enum DataKey {
     PqOwnerPk,
     Token,
     Paused,
+    PqLocked,
     TotalPaid,
     ReceiptCount,
     TotalSlashed,

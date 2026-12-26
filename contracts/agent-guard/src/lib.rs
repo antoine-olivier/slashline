@@ -98,6 +98,7 @@ impl AgentGuardContract {
         env.storage().instance().set(&DataKey::OwnerPk, &owner_pk);
         env.storage().instance().set(&DataKey::Token, &token);
         env.storage().instance().set(&DataKey::Paused, &false);
+        env.storage().instance().set(&DataKey::PqLocked, &false);
         env.storage().instance().set(&DataKey::TotalPaid, &0i128);
         env.storage().instance().set(&DataKey::ReceiptCount, &0u64);
         env.storage().instance().set(&DataKey::TotalSlashed, &0i128);
@@ -151,8 +152,10 @@ impl AgentGuardContract {
         let ctx = Bytes::from_slice(&env, PQ_CTX);
         env.crypto().ml_dsa_44_verify(&pq_pk, &msg, &pq_sig, &ctx);
 
-        env.storage().persistent().set(&nonce_key, &true);
+        Self::set_persistent(&env, &nonce_key, &true);
         env.storage().instance().set(&DataKey::Paused, &paused);
+        env.storage().instance().set(&DataKey::PqLocked, &paused);
+        Self::bump_instance(&env);
         VaultPausedChanged { paused }.publish(&env);
         Ok(())
     }
@@ -184,7 +187,7 @@ impl AgentGuardContract {
         let ctx = Bytes::from_slice(&env, PQ_CTX);
         env.crypto().ml_dsa_44_verify(&pq_pk, &msg, &pq_sig, &ctx);
 
-        env.storage().persistent().set(&nonce_key, &true);
+        Self::set_persistent(&env, &nonce_key, &true);
 
         let key = DataKey::Agent(agent_pk.clone());
         let mut policy: AgentPolicy = env
@@ -193,7 +196,8 @@ impl AgentGuardContract {
             .get(&key)
             .ok_or(GuardError::AgentNotFound)?;
         policy.active = false;
-        env.storage().persistent().set(&key, &policy);
+        Self::set_persistent(&env, &key, &policy);
+        Self::bump_instance(&env);
         AgentRevoked { agent_pk }.publish(&env);
         Ok(())
     }
@@ -213,6 +217,7 @@ impl AgentGuardContract {
         allowed_recipients: Vec<Address>,
     ) -> Result<(), GuardError> {
         Self::require_owner(&env);
+        Self::require_not_pq_locked(&env)?;
         if max_per_tx <= 0 || window_limit <= 0 || window_secs == 0 || max_per_tx > window_limit {
             return Err(GuardError::InvalidPolicy);
         }
@@ -227,9 +232,8 @@ impl AgentGuardContract {
             expires_at,
             allowed_recipients,
         };
-        env.storage()
-            .persistent()
-            .set(&DataKey::Agent(agent_pk.clone()), &policy);
+        Self::set_persistent(&env, &DataKey::Agent(agent_pk.clone()), &policy);
+        Self::bump_instance(&env);
         AgentRegistered {
             agent_pk,
             max_per_tx,
@@ -251,21 +255,31 @@ impl AgentGuardContract {
             .get(&key)
             .ok_or(GuardError::AgentNotFound)?;
         policy.active = false;
-        env.storage().persistent().set(&key, &policy);
+        Self::set_persistent(&env, &key, &policy);
+        Self::bump_instance(&env);
         AgentRevoked { agent_pk }.publish(&env);
         Ok(())
     }
 
-    /// Emergency circuit breaker controlled exclusively by the vault owner.
-    pub fn set_paused(env: Env, paused: bool) {
+    /// Emergency circuit breaker controlled by the vault owner (cannot clear a Post-Quantum lock).
+    pub fn set_paused(env: Env, paused: bool) -> Result<(), GuardError> {
         Self::require_owner(&env);
+        if !paused {
+            Self::require_not_pq_locked(&env)?;
+        }
         env.storage().instance().set(&DataKey::Paused, &paused);
+        Self::bump_instance(&env);
         VaultPausedChanged { paused }.publish(&env);
+        Ok(())
     }
 
-    /// Owner withdrawal of unencumbered vault funds (never touches staked provider SLA bonds).
+    /// Owner withdrawal of unencumbered vault funds (blocked while paused/PQ-locked; never touches provider bonds).
     pub fn withdraw(env: Env, to: Address, amount: i128) -> Result<(), GuardError> {
         Self::require_owner(&env);
+        Self::require_not_pq_locked(&env)?;
+        if env.storage().instance().get(&DataKey::Paused).unwrap_or(false) {
+            return Err(GuardError::VaultPaused);
+        }
         if amount <= 0 {
             return Err(GuardError::InvalidAmount);
         }
@@ -743,6 +757,18 @@ impl AgentGuardContract {
         owner.require_auth();
     }
 
+    fn require_not_pq_locked(env: &Env) -> Result<(), GuardError> {
+        let locked: bool = env
+            .storage()
+            .instance()
+            .get(&DataKey::PqLocked)
+            .unwrap_or(false);
+        if locked {
+            return Err(GuardError::PqLocked);
+        }
+        Ok(())
+    }
+
     fn bump_instance(env: &Env) {
         env.storage()
             .instance()
@@ -826,7 +852,7 @@ impl AgentGuardContract {
         }
 
         policy.spent_in_window = next_spent;
-        env.storage().persistent().set(&key, &policy);
+        Self::set_persistent(env, &key, &policy);
         Ok(())
     }
 }
@@ -842,19 +868,34 @@ impl CustomAccountInterface for AgentGuardContract {
         signature: AccountSignature,
         auth_contexts: Vec<Context>,
     ) -> Result<(), GuardError> {
+        if auth_contexts.is_empty() {
+            return Err(GuardError::UnauthorizedContext);
+        }
+        let configured_token: Address = env.storage().instance().get(&DataKey::Token).unwrap();
         match signature {
             AccountSignature::Owner(sig) => {
+                Self::require_not_pq_locked(&env)?;
+                if env.storage().instance().get(&DataKey::Paused).unwrap_or(false) {
+                    return Err(GuardError::VaultPaused);
+                }
                 let owner_pk: BytesN<32> = env.storage().instance().get(&DataKey::OwnerPk).unwrap();
                 env.crypto()
                     .ed25519_verify(&owner_pk, &signature_payload.into(), &sig);
+                // Force all owner vault exits through `withdraw()` so staked provider bonds can never be drained.
+                for ctx in auth_contexts.iter() {
+                    if let Context::Contract(c) = ctx {
+                        if c.contract == configured_token {
+                            return Err(GuardError::UnauthorizedContext);
+                        }
+                    }
+                }
                 Ok(())
             }
             AccountSignature::Agent(agent_pk, sig) => {
                 env.crypto()
                     .ed25519_verify(&agent_pk, &signature_payload.into(), &sig);
-                let configured_token: Address =
-                    env.storage().instance().get(&DataKey::Token).unwrap();
                 let self_addr = env.current_contract_address();
+                let mut total_requested: i128 = 0;
 
                 for ctx in auth_contexts.iter() {
                     match ctx {
@@ -875,12 +916,16 @@ impl CustomAccountInterface for AgentGuardContract {
                             if from != self_addr {
                                 return Err(GuardError::UnauthorizedContext);
                             }
-                            Self::require_unencumbered_balance(&env, amount)?;
+                            total_requested = total_requested
+                                .checked_add(amount)
+                                .ok_or(GuardError::InsufficientVaultFunds)?;
                             Self::enforce_and_record_spend(&env, &agent_pk, &to, amount)?;
                         }
                         _ => return Err(GuardError::UnauthorizedContext),
                     }
                 }
+                // Cumulative bond-segregation check across all batched transfer contexts.
+                Self::require_unencumbered_balance(&env, total_requested)?;
                 Ok(())
             }
         }

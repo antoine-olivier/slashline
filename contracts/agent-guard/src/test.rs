@@ -3,10 +3,12 @@
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
 use soroban_sdk::{
+    auth::{Context, ContractContext, CustomAccountInterface},
     crypto::bls12_381::{Bls12381Fr, Bls12381G1Affine, Bls12381G2Affine},
+    symbol_short,
     testutils::{Address as _, Ledger},
     token::{Client as TokenClient, StellarAssetClient},
-    vec, Address, Bytes, BytesN, Env, U256,
+    vec, Address, Bytes, BytesN, Env, IntoVal, U256,
 };
 
 struct TestFixture {
@@ -315,4 +317,79 @@ fn test_security_audit_regressions_bond_segregation_infinity_and_duplicates() {
     assert_eq!(client.register_watchtower(&wt0, &pk0, &pop0), 0);
     let dup_pk = client.try_register_watchtower(&wt1, &pk0, &pop0);
     assert_eq!(dup_pk, Err(Ok(GuardError::DuplicateWatchtower)));
+}
+
+#[test]
+fn test_check_auth_owner_bond_block_and_batched_agent_bond_segregation() {
+    let f = setup();
+    let client = AgentGuardContractClient::new(&f.env, &f.contract_id);
+
+    // Merchant stakes 100 units; vault has 1000 unencumbered + 100 bond = 1100 total.
+    StellarAssetClient::new(&f.env, &f.token_id).mint(&f.merchant, &100_0000000);
+    client.stake_provider_bond(&f.merchant, &100_0000000);
+
+    let owner_signing = SigningKey::from_bytes(&[7u8; 32]);
+    let payload_hash = f.env.crypto().sha256(&Bytes::from_slice(&f.env, b"sag_check_auth_payload"));
+    let payload_bytes = payload_hash.to_array();
+    let owner_sig = BytesN::from_array(&f.env, &owner_signing.sign(&payload_bytes).to_bytes());
+    let agent_sig = BytesN::from_array(&f.env, &f.agent_signing.sign(&payload_bytes).to_bytes());
+
+    let make_transfer_ctx = |to: &Address, amount: i128| {
+        Context::Contract(ContractContext {
+            contract: f.token_id.clone(),
+            fn_name: symbol_short!("transfer"),
+            args: vec![
+                &f.env,
+                f.contract_id.clone().into_val(&f.env),
+                to.clone().into_val(&f.env),
+                amount.into_val(&f.env),
+            ],
+        })
+    };
+
+    // 1. Owner attempting direct SAC.transfer via __check_auth MUST be blocked (must use withdraw()).
+    let owner_direct = f.env.as_contract(&f.contract_id, || {
+        AgentGuardContract::__check_auth(
+            f.env.clone(),
+            payload_hash.clone(),
+            AccountSignature::Owner(owner_sig.clone()),
+            vec![&f.env, make_transfer_ctx(&f.attacker, 1_050_0000000)],
+        )
+    });
+    assert_eq!(owner_direct, Err(GuardError::UnauthorizedContext));
+
+    // 2. Empty auth_contexts MUST be rejected.
+    let empty_res = f.env.as_contract(&f.contract_id, || {
+        AgentGuardContract::__check_auth(
+            f.env.clone(),
+            payload_hash.clone(),
+            AccountSignature::Agent(f.agent_pk.clone(), agent_sig.clone()),
+            vec![&f.env],
+        )
+    });
+    assert_eq!(empty_res, Err(GuardError::UnauthorizedContext));
+
+    // 3. Batched agent transfers (600 + 500 = 1100 > 1000 unencumbered) MUST fail cumulative bond check.
+    let allowed = vec![&f.env, f.merchant.clone()];
+    client.register_agent(
+        &f.agent_pk,
+        &700_0000000,
+        &1_500_0000000,
+        &3600,
+        &1_700_086_400,
+        &allowed,
+    );
+    let batch_drain = f.env.as_contract(&f.contract_id, || {
+        AgentGuardContract::__check_auth(
+            f.env.clone(),
+            payload_hash.clone(),
+            AccountSignature::Agent(f.agent_pk.clone(), agent_sig.clone()),
+            vec![
+                &f.env,
+                make_transfer_ctx(&f.merchant, 600_0000000),
+                make_transfer_ctx(&f.merchant, 500_0000000),
+            ],
+        )
+    });
+    assert_eq!(batch_drain, Err(GuardError::InsufficientVaultFunds));
 }

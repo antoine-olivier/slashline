@@ -61,8 +61,15 @@ export interface BlsWatchtowerKeys {
   popG2: Buffer; // 192 bytes uncompressed
 }
 
-export function generateBlsWatchtowerKeys(seedByte: number): BlsWatchtowerKeys {
-  const sk = BigInt(seedByte) * 0x123456789abcdefn + 0x987654321n;
+const BLS12_381_FR_ORDER =
+  0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001n;
+
+export function generateBlsWatchtowerKeys(): BlsWatchtowerKeys {
+  let sk = 0n;
+  while (sk === 0n) {
+    const randBig = BigInt(`0x${crypto.randomBytes(32).toString("hex")}`);
+    sk = randBig % BLS12_381_FR_ORDER;
+  }
   const pkPoint = bls12_381.G1.Point.BASE.multiply(sk);
   const pkG1 = serializeG1Uncompressed(pkPoint);
   const hPop = bls12_381.G2.hashToCurve(pkG1, { DST: DST_POP });

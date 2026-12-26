@@ -1,4 +1,5 @@
 import readline from "node:readline";
+import crypto from "node:crypto";
 import {
   Contract,
   Keypair,
@@ -11,9 +12,11 @@ import {
 import { computeIntentDigest, scAddress, signX402Intent } from "./vault-client.js";
 
 /**
- * Minimal, zero-dependency JSON-RPC 2.0 MCP Server (stdio) exposing
- * Soroban Agent Guard tools to any MCP-compatible AI agent.
+ * Lightweight JSON-RPC 2.0 MCP Server (stdio, uses @stellar/stellar-sdk;
+ * zero @modelcontextprotocol/sdk dependency) exposing Soroban Agent Guard tools.
  */
+
+const HEX64_RE = /^[0-9a-f]{64}$/i;
 
 const RPC_URL = process.env.SOROBAN_RPC_URL ?? "https://soroban-testnet.stellar.org";
 const PASSPHRASE = process.env.STELLAR_NETWORK_PASSPHRASE ?? Networks.TESTNET;
@@ -168,45 +171,78 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
   }
 
   if (name === "get_receipt") {
-    const hex = String(args.requestHashHex ?? "");
+    const hex = String(args.requestHashHex ?? "").trim();
+    if (!HEX64_RE.test(hex)) {
+      throw new Error("Invalid requestHashHex: expected 64-char hex string");
+    }
     return await simulateView("get_receipt", [xdr.ScVal.scvBytes(Buffer.from(hex, "hex"))]);
   }
 
   if (name === "fetch_paid_resource") {
-    const url = String(args.url);
-    const first = await fetch(url);
+    const urlStr = String(args.url ?? "");
+    const parsedUrl = new URL(urlStr);
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+      throw new Error(`Disallowed URL scheme: ${parsedUrl.protocol}`);
+    }
+    const first = await fetch(parsedUrl);
     if (first.status !== 402) {
       return { status: first.status, body: await first.text() };
     }
     const body = (await first.json()) as {
-      challenge: {
-        recipient: string;
-        amountStroops: string;
-        requestHashHex: string;
-        expiresAt: number;
+      challenge?: {
+        vaultContractId?: string;
+        network?: string;
+        recipient?: string;
+        amountStroops?: string;
+        requestHashHex?: string;
+        expiresAt?: number;
       };
     };
-    const amount = BigInt(body.challenge.amountStroops);
+    const ch = body.challenge;
+    if (!ch) throw new Error("Missing challenge payload in 402 response");
+    if (ch.vaultContractId !== VAULT_CONTRACT_ID) {
+      throw new Error(`Vault mismatch in 402 challenge: ${ch.vaultContractId}`);
+    }
+    if (ch.network !== PASSPHRASE) {
+      throw new Error(`Network mismatch in 402 challenge: ${ch.network}`);
+    }
+    if (!ch.requestHashHex || !HEX64_RE.test(ch.requestHashHex)) {
+      throw new Error("Invalid requestHashHex in 402 challenge");
+    }
+    const amount = BigInt(ch.amountStroops ?? "0");
+    if (amount <= 0n) {
+      throw new Error(`Invalid positive amount required: ${amount}`);
+    }
+    if (!ch.recipient || !ch.expiresAt || ch.expiresAt <= Math.floor(Date.now() / 1000)) {
+      throw new Error("Missing recipient or expired 402 challenge");
+    }
     if (args.maxAmountStroops && amount > BigInt(String(args.maxAmountStroops))) {
       throw new Error(`Local cap exceeded: ${amount} > ${args.maxAmountStroops}`);
     }
-    const nonce = BigInt(Date.now());
+    const nonce = crypto.randomBytes(8).readBigUInt64BE(0);
     const txHash = await submitPayX402({
-      recipient: body.challenge.recipient,
+      recipient: ch.recipient,
       amount,
-      requestHashHex: body.challenge.requestHashHex,
+      requestHashHex: ch.requestHashHex,
       nonce,
-      deadline: BigInt(body.challenge.expiresAt),
+      deadline: BigInt(ch.expiresAt),
     });
 
-    const second = await fetch(url, {
-      headers: { "x-payment-request-hash": body.challenge.requestHashHex },
+    const second = await fetch(parsedUrl, {
+      headers: { "x-payment-request-hash": ch.requestHashHex },
     });
+    const rawText = await second.text();
+    let parsedResp: unknown = rawText;
+    try {
+      parsedResp = JSON.parse(rawText);
+    } catch {
+      // keep raw text for non-JSON responses
+    }
     return {
       status: second.status,
       txHash,
       stellarExpertTx: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
-      response: await second.json(),
+      response: parsedResp,
     };
   }
 
