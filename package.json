@@ -1,0 +1,25 @@
+{
+  "name": "soroban-agent-guard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cryptographic Policy Vault & x402/MCP Payment Rail for Autonomous AI Agents on Stellar (Soroban)",
+  "scripts": {
+    "build:contract": "stellar contract build --manifest-path contracts/agent-guard/Cargo.toml --out-dir artifacts",
+    "test:contract": "cargo test --manifest-path contracts/agent-guard/Cargo.toml",
+    "typecheck": "tsc --noEmit",
+    "x402:server": "tsx src/x402-server.ts",
+    "mcp:server": "tsx src/mcp-server.ts",
+    "demo:testnet": "tsx src/demo-testnet.ts"
+  },
+  "dependencies": {
+    "@noble/curves": "^2.5.2",
+    "@noble/post-quantum": "^0.8.1",
+    "@stellar/stellar-sdk": "^14.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}
