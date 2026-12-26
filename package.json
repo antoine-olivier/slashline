@@ -1,9 +1,9 @@
 {
-  "name": "soroban-agent-guard",
+  "name": "slashline",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Cryptographic Policy Vault & x402/MCP Payment Rail for Autonomous AI Agents on Stellar (Soroban)",
+  "description": "Slashline — Post-Quantum ML-DSA-44 Policy Vault & BLS12-381 Watchtower Slashing Jury for HTTP 402 (x402) AI Agents on Stellar",
   "scripts": {
     "build:contract": "stellar contract build --manifest-path contracts/agent-guard/Cargo.toml --out-dir artifacts",
     "test:contract": "cargo test --manifest-path contracts/agent-guard/Cargo.toml",

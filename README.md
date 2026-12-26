@@ -1,6 +1,6 @@
-# Soroban Agent Guard — Full Orbit (Protocol 30)
+# Slashline
 
-**Two-Sided Post-Quantum Policy Vault (`CAP-0087` ML-DSA-44) & BLS12-381 Watchtower Slashing Jury (`CAP-0059`) for HTTP 402 (x402) / MCP AI Agent Commerce on Stellar.**
+**Two-Sided Post-Quantum Policy Vault (`CAP-0087` ML-DSA-44) & BLS12-381 Watchtower Slashing Jury (`CAP-0059`) for HTTP 402 (x402) / MCP AI Agent Commerce on Stellar (Protocol 30).**
 
 Built for **Stellar Hacks: Full Orbit (2026)**.
 

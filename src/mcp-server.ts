@@ -271,7 +271,7 @@ rl.on("line", async (line) => {
       reply({
         protocolVersion: "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "soroban-agent-guard-mcp", version: "0.1.0" },
+        serverInfo: { name: "slashline-mcp", version: "0.1.0" },
       });
     } else if (req.method === "tools/list") {
       reply({ tools: TOOLS });
